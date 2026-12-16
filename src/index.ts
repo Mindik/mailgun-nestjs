@@ -1,5 +1,10 @@
-export * from './mailgun.service';
-export * from './mailgun.module';
-export * from './mailgun.interfaces';
-export * from './mailgun.constants';
-export * from './mailgun.decorator';
+export { MailgunModule } from './mailgun.module.js';
+export { InjectMailgun } from './mailgun.decorator.js';
+export { MAILGUN_TOKEN } from './mailgun.constants.js';
+
+export type {
+  MailgunOptions,
+  MailgunModuleOptions,
+  MailgunModuleAsyncOptions,
+  MailgunOptionsFactory,
+} from './mailgun.options.js';
