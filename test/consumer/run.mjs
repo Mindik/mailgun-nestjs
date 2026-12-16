@@ -1,63 +1,100 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import lock from '../../package-lock.json' with { type: 'json' };
 
 // Keep the app outside the repository so it can only load the packed library.
-const temp = mkdtempSync(join(tmpdir(), 'mailgun-consumer-'));
+const dir = mkdtempSync(join(tmpdir(), 'mailgun-consumer-'));
 const npm = process.env.npm_execpath;
 const pkg = lock.packages[''];
 const archive = `mindik-mailgun-nestjs-${pkg.version}.tgz`;
 
-function testConsumer(nest, reflectMetadata) {
-  const cwd = join(temp, `nest-${nest}`);
-  mkdirSync(cwd);
-  console.log(`Testing ${archive} with NestJS ${nest}`);
+function run(args, cwd = dir) {
+  execFileSync(process.execPath, args, { cwd, stdio: 'inherit' });
+}
 
-  const dependencies = {
-    [pkg.name]: `file:../${archive}`,
-    '@nestjs/common': nest,
-    '@nestjs/core': nest,
-    'reflect-metadata': reflectMetadata,
-    rxjs: lock.packages['node_modules/rxjs'].version,
-  };
-  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ private: true, dependencies }));
-  copyFileSync(join(import.meta.dirname, 'main.mjs'), join(cwd, 'main.mjs'));
+try {
+  run([npm, 'pack', '--pack-destination', dir], process.cwd());
 
-  const options = { cwd, stdio: 'inherit' };
-  execFileSync(
-    process.execPath,
-    [npm, 'install', '--ignore-scripts', '--strict-peer-deps', '--no-audit', '--no-fund'],
-    options,
+  const dependencies = { [pkg.name]: `file:./${archive}` };
+  for (const name of [
+    'reflect-metadata',
+    'rxjs',
+    '@types/node',
+    'typescript',
+  ]) {
+    dependencies[name] = lock.packages[`node_modules/${name}`].version;
+  }
+  for (const name of ['@nestjs/common', '@nestjs/core']) {
+    dependencies[name] =
+      process.env.NEST_CONSUMER_VERSION ||
+      lock.packages[`node_modules/${name}`].version;
+  }
+
+  console.log(`Testing ${archive} with NestJS ${dependencies['@nestjs/core']}`);
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ private: true, type: 'module', dependencies }),
   );
-  execFileSync(process.execPath, ['main.mjs'], options);
+  for (const name of [
+    'main.ts',
+    'client.ts',
+    'tsconfig.json',
+    'tsconfig.node.json',
+  ]) {
+    copyFileSync(join(import.meta.dirname, name), join(dir, name));
+  }
 
-  const root = join(cwd, 'node_modules', pkg.name);
-  assert.deepEqual(readdirSync(root).sort(), ['LICENSE', 'README.md', 'dist', 'package.json']);
+  run([
+    npm,
+    'install',
+    '--ignore-scripts',
+    '--strict-peer-deps',
+    '--no-audit',
+    '--no-fund',
+  ]);
+  const root = join(dir, 'node_modules', pkg.name);
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  assert.equal(manifest.type, 'module');
+  assert.deepEqual(Object.keys(manifest.dependencies).sort(), [
+    'form-data',
+    'mailgun.js',
+  ]);
+  assert.deepEqual(readdirSync(root).sort(), [
+    'LICENSE',
+    'README.md',
+    'dist',
+    'package.json',
+  ]);
   const files = readdirSync(join(root, 'dist'));
   assert.ok(files.includes('index.d.ts'));
   for (const file of files) {
     assert.match(file, /\.(js|d\.ts)$/);
     assert.doesNotMatch(file, /\.(spec|test)\./);
   }
-}
 
-try {
-  execFileSync(process.execPath, [npm, 'pack', '--pack-destination', temp], { stdio: 'inherit' });
-
-  // Nest 8 and 9 require reflect-metadata 0.1.x.
-  testConsumer('8.4.7', '0.1.14');
-  testConsumer('9.4.3', '0.1.14');
-  testConsumer(
-    lock.packages['node_modules/@nestjs/core'].version,
-    lock.packages['node_modules/reflect-metadata'].version,
-  );
+  // Compile separately so the optional client types cannot supply DOM globals to the Node app.
+  const tsc = 'node_modules/typescript/bin/tsc';
+  run([tsc, '--project', 'tsconfig.node.json']);
+  run(['main.js']);
+  run([tsc, '--project', 'tsconfig.json']);
+  run(['client.js']);
 
   if (process.env.NPM_PACK_DESTINATION) {
-    copyFileSync(join(temp, archive), join(process.env.NPM_PACK_DESTINATION, archive));
+    copyFileSync(
+      join(dir, archive),
+      join(process.env.NPM_PACK_DESTINATION, archive),
+    );
   }
 } finally {
-  rmSync(temp, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
 }

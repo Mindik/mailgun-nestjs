@@ -1,62 +1,97 @@
-import { Module, DynamicModule, Provider, Global } from '@nestjs/common';
-import { MailgunService } from './mailgun.service';
-import { MAILGUN_OPTIONS, MAILGUN_TOKEN } from './mailgun.constants';
-import { MailgunOptions, MailgunAsyncOptions, MailgunOptionsFactory } from './mailgun.interfaces';
+import {
+  ConfigurableModuleBuilder,
+  type DynamicModule,
+  Module,
+} from '@nestjs/common';
+import NodeFormData from 'form-data';
+import Mailgun from 'mailgun.js';
+import { MAILGUN_TOKEN } from './mailgun.constants.js';
+import type {
+  MailgunModuleAsyncOptions,
+  MailgunModuleOptions,
+  MailgunOptions,
+} from './mailgun.options.js';
 
-export const connectionFactory = {
-  provide: MAILGUN_TOKEN,
-  useFactory: (mailgunService) => mailgunService.instance(),
-  inject: [MailgunService],
-};
+// Keep local registrations distinct even when Nest hashes identical factories.
+const { ConfigurableModuleClass, MODULE_OPTIONS_TOKEN } =
+  new ConfigurableModuleBuilder<MailgunOptions>({ alwaysTransient: true })
+    .setFactoryMethodName('createMailgunOptions')
+    .build();
 
-@Global()
+// Read class getters too. Object spread can silently drop a custom API URL.
+function clientOptions(options: MailgunModuleOptions) {
+  const {
+    key,
+    username = 'api',
+    url,
+    timeout,
+    proxy,
+    public_key,
+    useFetch,
+  } = options ?? {};
+  return { key, username, url, timeout, proxy, public_key, useFetch };
+}
+
+function createClient(options: MailgunOptions) {
+  const settings = clientOptions(options);
+  const { key, username } = settings;
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new Error('MailgunModule: API key is required.');
+  }
+  if (typeof username !== 'string' || !username.trim()) {
+    throw new Error('MailgunModule: username must be a non-empty string.');
+  }
+  if (options.isGlobal !== undefined) {
+    throw new Error(
+      'MailgunModule: set isGlobal on forRootAsync, outside the factory.',
+    );
+  }
+
+  // Node streams need form-data. The SDK's fetch transport requires native FormData.
+  const sdk = new Mailgun(settings.useFetch ? FormData : NodeFormData);
+  return sdk.client(settings);
+}
+
 @Module({
-  providers: [MailgunService, connectionFactory],
-  exports: [MailgunService, connectionFactory],
+  providers: [
+    {
+      provide: MAILGUN_TOKEN,
+      useFactory: createClient,
+      inject: [MODULE_OPTIONS_TOKEN],
+    },
+  ],
+  exports: [MAILGUN_TOKEN],
 })
 export class MailgunModule {
-  public static forRoot(options: MailgunOptions): DynamicModule {
-    return {
-      module: MailgunModule,
-      providers: [{ provide: MAILGUN_OPTIONS, useValue: options }],
-    };
+  static forRoot(options: MailgunModuleOptions): DynamicModule {
+    // Capture credentials in the factory, outside serializable module metadata.
+    const settings = clientOptions(options);
+    return this.forRootAsync({
+      isGlobal: options?.isGlobal,
+      useFactory: () => settings,
+    });
   }
 
-  public static forRootAsync(options: MailgunAsyncOptions): DynamicModule {
-    return {
-      module: MailgunModule,
-      imports: options.imports ?? [],
-      providers: [...this.createProviders(options)],
-    };
-  }
+  static forRootAsync(options: MailgunModuleAsyncOptions): DynamicModule {
+    const strategies = [
+      options?.useFactory,
+      options?.useClass,
+      options?.useExisting,
+    ].filter((strategy) => strategy !== undefined);
 
-  private static createProviders(options: MailgunAsyncOptions): Provider[] {
-    if (options.useExisting || options.useFactory) {
-      return [this.createOptionsProvider(options)];
+    if (strategies.length !== 1 || typeof strategies[0] !== 'function') {
+      throw new Error(
+        'MailgunModule: provide exactly one of useFactory, useClass or useExisting.',
+      );
     }
-
-    return [
-      this.createOptionsProvider(options),
-      {
-        provide: options.useClass,
-        useClass: options.useClass,
-      },
-    ];
-  }
-
-  private static createOptionsProvider(options: MailgunAsyncOptions): Provider {
-    if (options.useFactory) {
-      return {
-        provide: MAILGUN_OPTIONS,
-        useFactory: options.useFactory,
-        inject: options.inject || [],
-      };
+    if (options.inject !== undefined && !options.useFactory) {
+      throw new Error('MailgunModule: only useFactory accepts inject.');
     }
 
     return {
-      provide: MAILGUN_OPTIONS,
-      useFactory: async (optionsFactory: MailgunOptionsFactory) => await optionsFactory.createMailgunOptions(),
-      inject: [options.useExisting || options.useClass],
+      ...ConfigurableModuleClass.registerAsync(options),
+      module: this,
+      global: options.isGlobal ?? true,
     };
   }
 }
