@@ -1,23 +1,29 @@
 {
   "name": "@mindik/mailgun-nestjs",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Dynamic module mailgun.js for nestjs",
   "author": "Anton Starenkov",
   "homepage": "https://github.com/Mindik/mailgun-nestjs#readme",
   "license": "MIT",
-  "type": "module",
+  "type": "commonjs",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/Mindik/mailgun-nestjs"
+    "url": "git+https://github.com/Mindik/mailgun-nestjs.git"
   },
   "scripts": {
     "start:dev": "tsc-watch -p tsconfig.build.json --onSuccess \"node dist/main.js\"",
-    "build": "tsc",
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "format": "prettier --write \"src/**/*.ts\"",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
     "test": "jest",
+    "test:consumer": "node test/consumer/run.mjs",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json"
