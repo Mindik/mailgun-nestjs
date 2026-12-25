@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0
+
+- Pass a client name as the second argument to `forRoot` or `forRootAsync` and select a client with `@InjectMailgun(name)` or `getMailgunToken(name)`. The default token stays the same.
+- Use `sendMailgun` to get an HTTP status and optional message ID and handle request failures as `MailgunSendError` without exposing SDK request data.
+- Add a README example for sending a stored template with a PDF attachment.
+
 ## 2.0.0
 
 ### Breaking changes

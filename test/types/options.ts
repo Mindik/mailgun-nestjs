@@ -22,9 +22,11 @@ class Config implements MailgunOptionsFactory {
 }
 
 MailgunModule.forRoot({ key: 'test-key', username: 'api', isGlobal: false });
-MailgunModule.forRootAsync({ useClass: Config });
+MailgunModule.forRootAsync({ useClass: Config }, 'eu');
 MailgunModule.forRootAsync({ useExisting: Config, isGlobal: false });
 
+// @ts-expect-error Client names are strings.
+MailgunModule.forRoot({ key: 'test-key' }, 42);
 // @ts-expect-error The API key is required.
 MailgunModule.forRoot({});
 // @ts-expect-error The API key must be a string.

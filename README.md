@@ -4,7 +4,7 @@
 [![CI](https://github.com/Mindik/mailgun-nestjs/actions/workflows/ci.yml/badge.svg)](https://github.com/Mindik/mailgun-nestjs/actions/workflows/ci.yml)
 [![License](https://img.shields.io/npm/l/@mindik/mailgun-nestjs.svg)](LICENSE)
 
-Inject the official [Mailgun SDK](https://github.com/mailgun/mailgun.js) into NestJS services to send email, manage mailing lists and access the rest of the Mailgun API. By default, each registration creates one shared client.
+Inject the official [Mailgun SDK](https://github.com/mailgun/mailgun.js) into NestJS services. Use [named clients](#named-clients) for multiple accounts and [send a template with a PDF](#send-a-template-with-a-pdf) while keeping credentials out of errors.
 
 ## Installation
 
@@ -56,7 +56,7 @@ The username defaults to `'api'`. For a [domain in the EU region](https://docume
 ```ts
 // email.service.ts
 import { Injectable } from '@nestjs/common';
-import { InjectMailgun } from '@mindik/mailgun-nestjs';
+import { InjectMailgun, sendMailgun } from '@mindik/mailgun-nestjs';
 import type { MailgunClient } from '@mindik/mailgun-nestjs/client';
 
 @Injectable()
@@ -67,19 +67,21 @@ export class EmailService {
     const domain = process.env.MAILGUN_DOMAIN?.trim();
     if (!domain) throw new Error('MAILGUN_DOMAIN is required');
 
-    const { id, status } = await this.client.messages.create(domain, {
+    return sendMailgun(this.client, domain, {
       from: `Welcome <hello@${domain}>`,
       to: [email],
       subject: 'Welcome!',
       text: 'Thanks for joining us.',
     });
-
-    return { id, status };
   }
 }
 ```
 
-Inject `EmailService` into another provider in the same module and call `await this.emailService.sendWelcome(email)`. Mailgun errors propagate to the caller. Avoid logging the raw client or configuration because they can contain credentials.
+### Handling send results
+
+Call `await this.emailService.sendWelcome(email)` from another provider. `sendMailgun` calls the SDK once and returns the HTTP `status` and optional message `id`. A 2xx response means that Mailgun accepted the request for processing. Use Mailgun events to confirm delivery.
+
+On an SDK error or a non-2xx response, the helper throws `MailgunSendError` with an optional HTTP failure status (`error.status`). A timeout or local validation failure can leave this status undefined. The helper discards the original error, headers and request details. Direct calls to `client.messages.create()` keep the SDK's original results and errors. Avoid logging the raw client, configuration or SDK errors.
 
 ### Client types
 
@@ -98,13 +100,62 @@ interface MailgunClient {
 }
 ```
 
+## Named clients
+
+Keep the default registration for `@InjectMailgun()` and add a second entry to the module's `imports` for an EU account.
+
+```ts
+MailgunModule.forRootAsync(
+  {
+    useFactory: () => ({
+      key: process.env.MAILGUN_EU_API_KEY ?? '',
+      url: 'https://api.eu.mailgun.net',
+    }),
+  },
+  'eu',
+);
+```
+
+Use `@InjectMailgun('eu')` or `@Inject(getMailgunToken('eu'))`. Both inject the original SDK client. A named registration only provides its own token. `getMailgunToken()` returns the existing `MAILGUN_TOKEN`.
+
+Choose a unique, case-sensitive name without leading or trailing whitespace. Pass it as the second argument to `forRoot` or `forRootAsync`, for example `MailgunModule.forRoot({ key }, 'eu')`. Nest needs the name before it calls an async factory.
+
+## Send a template with a PDF
+
+Create an `invoice` template containing `{{number}}` on your EU sending domain. This example uses the named client above and the default transport. Register `InvoiceService` in your module's `providers` and pass the domain, recipient, invoice number and PDF buffer to `send`.
+
+```ts
+import { Injectable } from '@nestjs/common';
+import { InjectMailgun, sendMailgun } from '@mindik/mailgun-nestjs';
+import type { MailgunClient } from '@mindik/mailgun-nestjs/client';
+
+@Injectable()
+export class InvoiceService {
+  constructor(@InjectMailgun('eu') private readonly client: MailgunClient) {}
+
+  send(domain: string, email: string, number: string, pdf: Buffer) {
+    return sendMailgun(this.client, domain, {
+      from: `Billing <billing@${domain}>`,
+      to: email,
+      template: 'invoice',
+      't:variables': JSON.stringify({ number }),
+      attachment: {
+        data: pdf,
+        filename: 'invoice.pdf',
+        contentType: 'application/pdf',
+      },
+    });
+  }
+}
+```
+
 ## Configuration
 
-Registration is global by default. Set `isGlobal: false` on `forRoot` or `forRootAsync` to limit the client to the importing module. For multiple accounts, register each client locally in its own module.
+Registration is global by default. Set `isGlobal: false` on `forRoot` or `forRootAsync` to limit the client to the importing module.
 
 Along with `key`, the module accepts the SDK's `username`, `url`, `timeout`, `proxy`, `public_key` and `useFetch` options. An explicit username must be a non-blank string.
 
-- The default transport uses `form-data` and supports Node.js stream attachments and object-valued `t:variables`.
+- The default transport uses `form-data` and supports Node.js stream attachments. Pass `t:variables` as a JSON string to avoid an SDK warning about object values.
 - With [`useFetch: true`](https://github.com/mailgun/mailgun.js#fetch-api-usage), the SDK uses native `FormData`. Use a `Blob` or `File` for attachments and JSON-encode template variables. The SDK rejects `proxy` in this mode.
 
 ### Async configuration
@@ -174,10 +225,6 @@ To reproduce the compatibility check, run this command on Node.js 22.12.0. The o
 ```sh
 NEST_CONSUMER_VERSION=12.0.1 TYPESCRIPT_CONSUMER_VERSION=6.0.3 npm run test:consumer
 ```
-
-### Releasing to npm
-
-Publish a stable GitHub Release from `main` as the repository owner. The tag must match the package version, for example `v2.0.0`. The [release workflow](https://github.com/Mindik/mailgun-nestjs/actions/workflows/publish.yml) runs CI and stages the tested archive. Verify its SHA-1 against the workflow summary in npm **Staged Packages**, then approve with 2FA.
 
 ## License
 

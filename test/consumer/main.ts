@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { Injectable, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
+  getMailgunToken,
   InjectMailgun,
   MAILGUN_TOKEN,
   MailgunModule,
+  MailgunSendError,
+  sendMailgun,
   type MailgunOptions,
+  type MailgunSendResult,
 } from '@mindik/mailgun-nestjs';
 
 // @ts-expect-error The Node-only program must not pick up DOM globals.
@@ -23,7 +27,14 @@ interface EmailClient {
 
 @Injectable()
 class EmailService {
-  constructor(@InjectMailgun() readonly client: EmailClient) {}
+  constructor(
+    @InjectMailgun() readonly client: EmailClient,
+    @InjectMailgun('eu') readonly eu: EmailClient,
+  ) {}
+
+  send(to: string): Promise<MailgunSendResult> {
+    return sendMailgun(this.eu, 'example.test', { to, text: 'Hello' });
+  }
 }
 
 @Module({
@@ -31,6 +42,10 @@ class EmailService {
     MailgunModule.forRootAsync({
       useFactory: (): MailgunOptions => ({ key: 'consumer-test-key' }),
     }),
+    MailgunModule.forRoot(
+      { key: 'eu-key', url: 'https://api.eu.mailgun.net' },
+      'eu',
+    ),
   ],
   providers: [EmailService],
 })
@@ -42,9 +57,17 @@ const app = await NestFactory.createApplicationContext(AppModule, {
 });
 
 try {
-  const { client } = app.get(EmailService);
+  const { client, eu } = app.get(EmailService);
   assert.equal(client, app.get(MAILGUN_TOKEN));
+  assert.equal(eu, app.get(getMailgunToken('eu')));
+  assert.notEqual(eu, client);
   assert.equal(typeof client.messages.create, 'function');
+
+  const failure = { messages: { create: async () => ({ status: 429 }) } };
+  await assert.rejects(
+    sendMailgun(failure, 'example.test', { text: 'Hi' }),
+    MailgunSendError,
+  );
 } finally {
   await app.close();
 }

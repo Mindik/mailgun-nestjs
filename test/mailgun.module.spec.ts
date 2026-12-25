@@ -13,9 +13,12 @@ import Mailgun from 'mailgun.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MailgunClient } from '../src/client.js';
 import {
+  getMailgunToken,
   InjectMailgun,
   MAILGUN_TOKEN,
   MailgunModule,
+  MailgunSendError,
+  sendMailgun,
   type MailgunOptions,
   type MailgunOptionsFactory,
 } from '../src/index.js';
@@ -74,7 +77,10 @@ describe('Mailgun client', () => {
       timeout: 5000,
       proxy: { host: 'proxy.example.test', port: 3128 },
     };
-    const registration = MailgunModule.forRoot({ ...options, isGlobal: false });
+    const registration = MailgunModule.forRoot(
+      { ...options, isGlobal: false },
+      'eu',
+    );
 
     await compile({ imports: [registration] });
 
@@ -209,6 +215,121 @@ describe('message delivery', () => {
 
     expect(send.mock.calls[0][2]).toEqual({ data: expect.any(FormData) });
   });
+
+  it('returns only the ID and HTTP status for a template with an attachment', async () => {
+    const { client, send } = await prepareClient({ key: 'test-key' });
+    send.mockResolvedValue({
+      status: 200,
+      body: { id: 'queued', message: 'raw details' },
+    });
+
+    const result = await sendMailgun(client, 'example.test', {
+      to: 'recipient@example.test',
+      template: 'invoice',
+      't:variables': JSON.stringify({ number: '123' }),
+      attachment: {
+        data: Buffer.from('%PDF-1.7'),
+        filename: 'invoice.pdf',
+        contentType: 'application/pdf',
+      },
+    });
+    expect(result).toEqual({ id: 'queued', status: 200 });
+    expect(send).toHaveBeenCalledOnce();
+    const { data: form } = send.mock.calls[0][2] as { data: NodeFormData };
+    expect(form).toBeInstanceOf(NodeFormData);
+    const body = form.getBuffer().toString();
+    expect(body).toContain('filename="invoice.pdf"');
+    expect(body).toContain('application/pdf');
+    expect(body).toContain('%PDF-1.7');
+    expect(body).toContain('{"number":"123"}');
+  });
+
+  it('discards the SDK error and preserves only an HTTP failure status', async () => {
+    const { client, send } = await prepareClient({ key: 'test-key' });
+    send.mockRejectedValue(
+      Object.assign(new Error('test-key'), {
+        status: 429,
+        headers: { authorization: 'test-key' },
+        details: 'test-key',
+      }),
+    );
+
+    const failure = await sendMailgun(client, 'example.test', {
+      text: 'Hi',
+    }).catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(MailgunSendError);
+    expect(failure).toMatchObject({ status: 429 });
+    expect(failure).not.toHaveProperty('cause');
+    expect(String(failure) + JSON.stringify(failure)).not.toContain('test-key');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a resolved non-success status without retrying', async () => {
+    const { client, send } = await prepareClient({ key: 'test-key' });
+    send.mockResolvedValue({ status: 503, body: { message: 'test-key' } });
+    await expect(
+      sendMailgun(client, 'example.test', { text: 'Hi' }),
+    ).rejects.toMatchObject({ name: 'MailgunSendError', status: 503 });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes an HTTP 400 from the SDK fallback for network errors', async () => {
+    const { client, send } = await prepareClient({ key: 'test-key' });
+    const failure = { type: 'MailgunAPIError', status: 400 };
+    send.mockRejectedValueOnce({ ...failure, message: 'ETIMEDOUT' });
+    send.mockRejectedValueOnce({ ...failure, headers: {} });
+
+    await expect(
+      sendMailgun(client, 'example.test', { text: 'Hi' }),
+    ).rejects.toMatchObject({
+      name: 'MailgunSendError',
+      status: undefined,
+    });
+    await expect(
+      sendMailgun(client, 'example.test', { text: 'Hi' }),
+    ).rejects.toMatchObject({
+      name: 'MailgunSendError',
+      status: 400,
+    });
+  });
+
+  it('omits the synthetic 400 when the SDK rejects data before sending', async () => {
+    const { client, send } = await prepareClient({ key: 'test-key' });
+
+    // @ts-expect-error Exercise empty input from JavaScript applications.
+    await expect(sendMailgun(client, 'example.test', {})).rejects.toMatchObject(
+      {
+        name: 'MailgunSendError',
+        status: undefined,
+      },
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('discards a failure whose status getter throws', async () => {
+    const { client, send } = await prepareClient({ key: 'test-key' });
+    send.mockRejectedValue({
+      get status() {
+        throw new Error('test-key');
+      },
+    });
+    await expect(
+      sendMailgun(client, 'example.test', { text: 'Hi' }),
+    ).rejects.toThrow(new MailgunSendError());
+  });
+
+  it('sanitizes synchronous errors without an HTTP status', async () => {
+    const client = {
+      messages: {
+        create: () => {
+          throw new Error('test-key');
+        },
+      },
+    };
+    await expect(
+      sendMailgun(client, 'example.test', { text: 'Hi' }),
+    ).rejects.toThrow(new MailgunSendError());
+  });
 });
 
 describe('local clients', () => {
@@ -250,6 +371,87 @@ describe('local clients', () => {
       ).rejects.toThrow(/MAILGUN_TOKEN/);
     });
   }
+});
+
+describe('named clients', () => {
+  it('injects the default client and two named accounts into one service', async () => {
+    @Injectable()
+    class Accounts {
+      constructor(
+        @InjectMailgun() readonly main: MailgunClient,
+        @InjectMailgun('eu') readonly eu: MailgunClient,
+        @InjectMailgun('us') readonly us: MailgunClient,
+      ) {}
+    }
+
+    const create = vi.spyOn(Mailgun.prototype, 'client');
+    const app = await compile({
+      imports: [
+        MailgunModule.forRoot({ key: 'main-key' }),
+        MailgunModule.forRoot({ key: 'eu-key', isGlobal: false }, 'eu'),
+        MailgunModule.forRootAsync(
+          {
+            useFactory: async () => ({ key: 'us-key' }),
+          },
+          'us',
+        ),
+      ],
+      providers: [Accounts],
+    });
+
+    const { main, eu, us } = app.get(Accounts);
+    expect(getMailgunToken()).toBe(MAILGUN_TOKEN);
+    expect(main).toBe(app.get(MAILGUN_TOKEN));
+    expect(eu).toBe(app.get(getMailgunToken('eu')));
+    expect(us).toBe(app.get(getMailgunToken('us')));
+
+    const clients = new Map(
+      create.mock.calls.map(([options], index) => [
+        options.key,
+        create.mock.results[index].value,
+      ]),
+    );
+    expect(main).toBe(clients.get('main-key'));
+    expect(eu).toBe(clients.get('eu-key'));
+    expect(us).toBe(clients.get('us-key'));
+  });
+
+  it('does not expose a named account as the default client', async () => {
+    await expect(
+      compile({
+        imports: [MailgunModule.forRoot({ key: 'eu-key' }, 'eu')],
+        providers: [Consumer],
+      }),
+    ).rejects.toThrow(/MAILGUN_TOKEN/);
+  });
+
+  it.each(['', '  ', ' eu', 'eu ', null, 42])(
+    'rejects invalid name %# without echoing its value',
+    (name) => {
+      expect(() => {
+        // @ts-expect-error Exercise invalid inputs from JavaScript applications.
+        MailgunModule.forRoot({ key: 'test-key' }, name);
+      }).toThrow(
+        new Error(
+          'MailgunModule: name must be a non-empty string without surrounding whitespace.',
+        ),
+      );
+    },
+  );
+
+  it('keeps an application config name separate from the injection token', async () => {
+    const config = { name: 'old-config', key: 'test-key' };
+    for (const registration of [
+      MailgunModule.forRoot(config),
+      MailgunModule.forRootAsync({ useFactory: () => config }),
+    ]) {
+      const app = await compile({
+        imports: [registration],
+        providers: [Consumer],
+      });
+      expect(app.get(Consumer).client).toBe(app.get(MAILGUN_TOKEN));
+    }
+  });
 });
 
 describe('configuration errors', () => {
