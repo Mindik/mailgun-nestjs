@@ -165,6 +165,12 @@ npm run test:consumer
 
 The consumer test installs the packed library into a temporary NestJS application and compiles it with and without DOM types. It needs npm registry access. Tests use placeholder keys and send no email.
 
+By default, the test app uses the NestJS and TypeScript versions in `package-lock.json`. To reproduce the compatibility check on Node.js 22.12.0, run the following command. The library still builds with the project's compiler.
+
+```sh
+NEST_CONSUMER_VERSION=12.0.1 TYPESCRIPT_CONSUMER_VERSION=6.0.3 npm run test:consumer
+```
+
 ### Releasing to npm
 
 Publish a stable GitHub Release from `main` as the repository owner. The tag must match the package version, for example `v2.0.0`. The [release workflow](https://github.com/Mindik/mailgun-nestjs/actions/workflows/publish.yml) runs CI and stages the tested archive. Verify its SHA-1 against the workflow summary in npm **Staged Packages**, then approve with 2FA.
