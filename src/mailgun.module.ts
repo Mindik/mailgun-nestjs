@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import NodeFormData from 'form-data';
 import Mailgun from 'mailgun.js';
-import { MAILGUN_TOKEN } from './mailgun.constants.js';
+import { getMailgunToken } from './mailgun.constants.js';
 import type {
   MailgunModuleAsyncOptions,
   MailgunModuleOptions,
@@ -52,27 +52,24 @@ function createClient(options: MailgunOptions) {
   return sdk.client(settings);
 }
 
-@Module({
-  providers: [
-    {
-      provide: MAILGUN_TOKEN,
-      useFactory: createClient,
-      inject: [MODULE_OPTIONS_TOKEN],
-    },
-  ],
-  exports: [MAILGUN_TOKEN],
-})
+@Module({})
 export class MailgunModule {
-  static forRoot(options: MailgunModuleOptions): DynamicModule {
+  static forRoot(options: MailgunModuleOptions, name?: string): DynamicModule {
     // Capture credentials in the factory, outside serializable module metadata.
     const settings = clientOptions(options);
-    return this.forRootAsync({
-      isGlobal: options?.isGlobal,
-      useFactory: () => settings,
-    });
+    return this.forRootAsync(
+      {
+        isGlobal: options?.isGlobal,
+        useFactory: () => settings,
+      },
+      name,
+    );
   }
 
-  static forRootAsync(options: MailgunModuleAsyncOptions): DynamicModule {
+  static forRootAsync(
+    options: MailgunModuleAsyncOptions,
+    name?: string,
+  ): DynamicModule {
     const strategies = [
       options?.useFactory,
       options?.useClass,
@@ -88,10 +85,22 @@ export class MailgunModule {
       throw new Error('MailgunModule: only useFactory accepts inject.');
     }
 
+    const token = getMailgunToken(name);
+    const registration = ConfigurableModuleClass.registerAsync(options);
+
     return {
-      ...ConfigurableModuleClass.registerAsync(options),
+      ...registration,
       module: this,
       global: options.isGlobal ?? true,
+      providers: [
+        ...(registration.providers ?? []),
+        {
+          provide: token,
+          useFactory: createClient,
+          inject: [MODULE_OPTIONS_TOKEN],
+        },
+      ],
+      exports: [token],
     };
   }
 }
